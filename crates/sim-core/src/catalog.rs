@@ -100,6 +100,8 @@ pub struct OccupantParams {
     pub fertility: Option<String>,
     /// S19 optional `takes_dissolved` (1 = can recharge air nutrients from water).
     pub takes_dissolved: bool,
+    /// S20 optional n_fix_rate: nitrogen fixation per day at height_frac = 1 (missing -> 0).
+    pub n_fix_rate: f64,
 }
 
 impl OccupantParams {
@@ -224,6 +226,8 @@ impl Catalog {
         // S19: optional fertility / takes_dissolved columns.
         let i_fert = cols.iter().position(|c| c.as_str() == "fertility");
         let i_diss = cols.iter().position(|c| c.as_str() == "takes_dissolved");
+        // S20: optional n_fix_rate column.
+        let i_fix = cols.iter().position(|c| c.as_str() == "n_fix_rate");
 
         let mut by_id = HashMap::new();
         for (lineno, line) in lines.enumerate() {
@@ -271,6 +275,7 @@ impl Catalog {
                 root_mask,
                 fertility: i_fert.and_then(|i| opt_string(get(i))),
                 takes_dissolved: i_diss.map(|i| get(i).trim() == "1").unwrap_or(false),
+                n_fix_rate: i_fix.and_then(|i| parse_opt_f64(get(i)).ok().flatten()).unwrap_or(0.0),
             };
             if by_id.insert(taxon_id.clone(), params).is_some() {
                 return Err(CatalogError::Parse(format!(
