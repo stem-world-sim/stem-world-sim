@@ -264,3 +264,14 @@ page: counters dropped from card, reason and Key; reason = `<store> falling` or 
 Resolved (was NO SHIP): spec commit d04ff98 padded the short catalog rows. Original gap: docs/data/kernel_catalog.csv row `oryza_sativa` has 19 fields against a 20-column header (also dactylis_glomerata, zea_mays, hilaria_jamesii). The parser maps rice's `1` to fertility and takes_dissolved reads empty → false. Fixing it needs either a docs/ data edit (spec allowlist, not oracle) or a parser rule for short rows that the spec does not name. Neither done. Checked: with takes_dissolved forced true, the kernel passes d192_rice_drinks_when_waterlogged unchanged (uptake > 0, water store not falling), so no sim-core code change is needed once the row is fixed.
 also noted: seeds spawned from a planted rice carry takes_dissolved false (seed comes from the same catalog row).
 No test deleted, renamed or amended. Result 191 acceptance + 4 unit + 9 critic green after the catalog fix; no sim-core code change. Page rebuilt and critic.html.gz replaced on release `critic`; dist/ not committed. Cargo.lock untracked. docs/ untouched.
+
+## S20 — nitrogen substrates (2026-12-16 PT) — NO SHIP
+Base: main 9cc5d52 (spec: lock S20). Baseline on main: 191 acceptance + 4 unit + 9 critic green.
+No sim-core or critic code written: every S20 mechanism needs a value or data the spec does not give, and the catalog is on the spec allowlist (docs/), not the oracle's.
+Gaps (exact):
+  1. Litter return: "a fraction of each plant's daily nitrogen spend" — no herb fraction and no tree fraction are named (only "herbs return more than trees").
+  2. Deposition: "a small named rate" — no rate is named, and the target pool is "the liquid (or air) pool", which is ambiguous; no liquid N pool exists in sim-core.
+  3. Fixation flux: "a realistic rate scaled to existing soil-pool units so one mature plant roughly balances a few moderate spenders" — no numeric rate. docs/data/kernel_catalog.csv has no fixation-rate column and no Trifolium pratense (clover) row; "all other current rows get rate 0" needs a catalog column. The oracle may not edit docs/. d20_clover_holds_pool needs clover in the catalog.
+  4. Air N2 pool: no initial amount or capacity named.
+  5. "A plant nitrogen need lists the substrates it can draw from" — no per-taxon substrate list is given beyond the default (soil only).
+tests added: none (d20_* names not implemented; any implementation would require invented constants). No test deleted, renamed or amended. Cargo.lock untracked. docs/ untouched. Not merged.
