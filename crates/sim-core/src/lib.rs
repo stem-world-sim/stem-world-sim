@@ -110,6 +110,24 @@ pub const N_USE_HIGH: f64 = 0.10;
 pub const SOIL_N0: f64 = 50.0;
 /// Initial tile dissolved-carbon pool (store units). S19.1.
 pub const DISSOLVED_CARBON_0: f64 = 30.0;
+/// S20 litter return: fraction of a plant's nitrogen spend returned to the tile soil pool the same day.
+pub const LITTER_N_HERB: f64 = 0.80;
+pub const LITTER_N_SHRUB: f64 = 0.50;
+pub const LITTER_N_TREE: f64 = 0.30;
+/// S20 deposition to the tile soil nitrogen pool per tile per day.
+pub const N_DEPOSITION_PER_DAY: f64 = 0.005;
+/// S20 world air N2 pool id and initial amount.
+pub const AIR_N2: &str = "n2";
+pub const AIR_N2_0: f64 = 10000.0;
+
+/// S20 litter nitrogen return fraction by catalog form.
+pub fn litter_n_fraction(form: catalog::Form) -> f64 {
+    match form {
+        catalog::Form::Herb => LITTER_N_HERB,
+        catalog::Form::Shrub => LITTER_N_SHRUB,
+        catalog::Form::Tree => LITTER_N_TREE,
+    }
+}
 
 /// Max occupants per cell. S06.
 pub const MAX_OCCUPANTS: usize = 8;
@@ -1486,7 +1504,7 @@ impl World {
             rain_per_day_m: 0.0,
             seed_day_acc: 0.0,
             et_scale: 1.0,
-            air: BTreeMap::new(),
+            air: BTreeMap::from([(AIR_N2.to_string(), AIR_N2_0)]),
             rain_added_m: 0.0,
         }
     }
@@ -1531,7 +1549,7 @@ impl World {
             rain_per_day_m: 0.0,
             seed_day_acc: 0.0,
             et_scale: 1.0,
-            air: BTreeMap::new(),
+            air: BTreeMap::from([(AIR_N2.to_string(), AIR_N2_0)]),
             rain_added_m: 0.0,
         }
     }
@@ -2713,6 +2731,7 @@ impl World {
                 .all(|n| n.store > 0.0);
             let fix_open = cond.light && cond.co2 && cond.temp && water_ok;
             let mut empty = false;
+            let mut n_spend = 0.0;
             for ni in 0..n_needs {
                 let (id, source, use_d, cap, store) = {
                     let n = &self.columns[i].occupants[oi].needs[ni];
@@ -2764,12 +2783,30 @@ impl World {
                 let n = &mut self.columns[i].occupants[oi].needs[ni];
                 n.last_delta = next - store;
                 n.store = next.max(0.0);
+                // S20: nitrogen spend = use·dt this step (spent even when uptake refills the store).
+                if source == NutrientSource::SoilPool && id == NUT_NITROGEN {
+                    n_spend += spend;
+                }
                 if next <= 1e-12 * use_d.max(1e-12) {
                     empty = true;
                 }
             }
             if empty {
                 deaths.push((oi, Some(cond)));
+            }
+            // S20: litter return of this step's nitrogen spend (catalog plants only).
+            if n_spend > 0.0 {
+                if let Some(form) = self.columns[i].occupants[oi]
+                    .taxon_id
+                    .as_deref()
+                    .and_then(|t| self.catalog.get(t).ok())
+                    .map(|p| p.form)
+                {
+                    *self.columns[i]
+                        .soil_pools
+                        .entry(NUT_NITROGEN.to_string())
+                        .or_insert(0.0) += litter_n_fraction(form) * n_spend;
+                }
             }
         }
         if deaths.is_empty() {
@@ -2787,6 +2824,50 @@ impl World {
             self.return_stores(i, &occ);
         }
         self.wake_idx(i);
+    }
+
+    /// S20 deposition: N_DEPOSITION_PER_DAY·dt to each visited tile's soil nitrogen pool.
+    fn apply_deposition_ids(&mut self, ids: &[usize]) {
+        let add = N_DEPOSITION_PER_DAY * self.tick_dt;
+        for &i in ids {
+            *self.columns[i].soil_pools.entry(NUT_NITROGEN.to_string()).or_insert(0.0) += add;
+        }
+    }
+
+    /// S20 fixation flux: a living plant draws n_fix_rate·height_frac·dt from the world air N2
+    /// pool and deposits it into its tile soil nitrogen pool. Zero if its water or energy store
+    /// is empty (plants that died this step are already removed).
+    fn apply_nitrogen_flux_ids(&mut self, ids: &[usize]) {
+        let dt = self.tick_dt;
+        for &i in ids {
+            for oi in 0..self.columns[i].occupants.len() {
+                let o = &self.columns[i].occupants[oi];
+                if !o.alive {
+                    continue;
+                }
+                let rate = o
+                    .taxon_id
+                    .as_deref()
+                    .and_then(|t| self.catalog.get(t).ok())
+                    .map_or(0.0, |p| p.n_fix_rate);
+                if rate <= 0.0 {
+                    continue;
+                }
+                let stores_ok = o
+                    .needs
+                    .iter()
+                    .filter(|n| n.id == NUT_WATER || n.id == NUT_ENERGY)
+                    .all(|n| n.store > 0.0);
+                if !stores_ok {
+                    continue;
+                }
+                let want = rate * o.height_frac.clamp(0.0, 1.0) * dt;
+                let air = self.air.entry(AIR_N2.to_string()).or_insert(0.0);
+                let got = want.min(*air).max(0.0);
+                *air -= got;
+                *self.columns[i].soil_pools.entry(NUT_NITROGEN.to_string()).or_insert(0.0) += got;
+            }
+        }
     }
 
     /// Death return: water → top soil layer (un-extract), soil pools → pool, air → air. S19.
@@ -3031,11 +3112,14 @@ impl World {
         let _ = sink_busy;
         self.apply_climate_filter_ids(ids, catchup);
         self.apply_hydro_filter_ids(ids);
+        // S20: deposition runs on every visited tile each step, plants or not.
+        self.apply_deposition_ids(ids);
         let any_alive = ids.iter().any(|&i| self.columns[i].occupants.iter().any(|o| o.alive));
         if any_alive {
             self.apply_light_filter_ids(ids);
             self.apply_growth_ids(ids);
             self.apply_stores_ids(ids);
+            self.apply_nitrogen_flux_ids(ids);
             let n = (n_seed as usize).min(MAX_OCCUPANTS);
             for _ in 0..n {
                 self.apply_seed_rain_ids(ids);

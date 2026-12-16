@@ -12,6 +12,7 @@ use sim_core::{
     PlantTaxonError, ShadeClass, SoilLayer, Texture, World, CHUNK, C_MAX, E_OPEN, E_SOIL, F_FERTILE,
     H0, H_BAND, H_POND, H_REST, L0, MASS_EPSILON, MAX_OCCUPANTS, N_ET, N_LAYERS, P_MAX, R_MAX,
     T_CROWD, T_DARK, T_MATURE_HERB, T_MATURE_TREE, T_MIN, T_SETTLE, T_SUB, T_WILT, T_WL, V_REST, LAYER_GAP_FRAC, LAYER_GAP_MIN_M,
+    N_DEPOSITION_PER_DAY,
 };
 
 fn assert_mass_close(actual: f64, expected: f64) {
@@ -3205,12 +3206,13 @@ fn d10_storm_k30_still_under_fly() {
 #[test]
 fn d11_catalog_loads_demo_ten() {
     let cat = Catalog::load_embedded().expect("embedded catalog");
+    // S20 amend: the spec adds trifolium_pratense (demo=1), so the catalog has 12 rows.
     assert_eq!(
         cat.demo_count(),
-        11,
-        "demo fixture should be exactly 11 rows (incl. hilaria_jamesii)"
+        12,
+        "demo fixture should be exactly 12 rows (incl. hilaria_jamesii and trifolium_pratense)"
     );
-    assert_eq!(cat.len(), 11);
+    assert_eq!(cat.len(), 12); // S20 amend
     for id in [
         "agrostis_stolonifera",
         "dactylis_glomerata",
@@ -6623,7 +6625,12 @@ fn d19_nitrogen_returns() {
     w.set_store(0, 0, 0, "water", 0.0);
     w.tick();
     assert_eq!(w.occupant_count(0, 0), 0, "pine died");
-    assert_approx_eq(w.soil_pool(0, 0, "nitrogen"), n1 + held, "remainder returned to soil N");
+    // S20 amend: the death step also adds one day of deposition (0.005) to the soil pool.
+    assert_approx_eq(
+        w.soil_pool(0, 0, "nitrogen"),
+        n1 + held + N_DEPOSITION_PER_DAY,
+        "remainder returned to soil N",
+    );
 }
 
 /// D19: mm/day times a 2-day step adds two days of rain.
@@ -6744,7 +6751,8 @@ fn d191_waterlog_blocks_uptake() {
     };
     let (open, n0, n1, s, half) = run("pinus_taeda");
     assert!(!open, "waterlogged pine: root O2 0");
-    assert_approx_eq(n1, n0, "pine takes no soil N");
+    // S20 amend: deposition and litter can raise the pool; blocked uptake means it does not fall.
+    assert!(n1 >= n0 - 1e-9, "pine takes no soil N: {n0} -> {n1}");
     assert!(s < half, "pine N store falls");
     let (open, n0, n1, s, half) = run("typha_latifolia");
     assert!(open, "cattail root O2 open (takes_dissolved)");
@@ -6855,4 +6863,104 @@ fn d192_pine_does_not() {
     let x0 = w.extract_lost();
     w.tick();
     assert_eq!(w.extract_lost() - x0, 0.0, "pine soil uptake 0");
+}
+
+// --- Sprint 20 — nitrogen substrates ---------------------------------------------------
+
+/// D20: pine (soil-only nitrogen, n_fix_rate 0) on a tile with empty soil N and full air N2
+/// dies when its nitrogen store empties; air N2 does not save it.
+#[test]
+fn d20_soil_only_starves() {
+    let mut w = World::new(2001, climate_sand_column());
+    w.set_climate(20.0, 1000.0);
+    w.set_et_scale(0.0);
+    let p = w.catalog().get("pinus_taeda").unwrap().clone();
+    assert_eq!(p.n_fix_rate, 0.0);
+    w.plant_seedling(0, 0, "pinus_taeda").unwrap();
+    w.set_soil_pool(0, 0, "nitrogen", 0.0);
+    assert!(w.air_pool("n2") >= 10000.0, "air N2 full");
+    let mut died = false;
+    for _ in 0..400 {
+        w.tick();
+        if w.occupant_count(0, 0) == 0 {
+            died = true;
+            break;
+        }
+    }
+    assert!(died, "pine dies when its nitrogen store empties");
+}
+
+/// D20: same tile (empty soil N, full air N2) with clover: soil pool does not fall
+/// (fixation deposits at least as much as the clover's own spend after litter).
+#[test]
+fn d20_clover_holds_pool() {
+    let mut w = World::new(2002, climate_sand_column());
+    w.set_climate(20.0, 1000.0);
+    w.set_et_scale(0.0);
+    assert_eq!(w.catalog().get("trifolium_pratense").unwrap().n_fix_rate, 0.15);
+    // Mature clover (height_frac 1); its seedlings are infertile, so only one fixer for a few days.
+    w.plant_taxon(0, 0, "trifolium_pratense").unwrap();
+    w.set_soil_pool(0, 0, "nitrogen", 0.0);
+    let air0 = w.air_pool("n2");
+    let mut prev = 0.0;
+    for d in 0..3 {
+        w.tick();
+        let now = w.soil_pool(0, 0, "nitrogen");
+        assert!(now >= prev - 1e-12, "soil N fell on day {d}: {prev} -> {now}");
+        prev = now;
+    }
+    assert!(prev > 0.0, "fixation deposited N into the empty soil pool");
+    assert!(w.air_pool("n2") < air0, "fixation draws air N2");
+    assert!(w.occupant_count(0, 0) >= 1, "clover alive");
+}
+
+/// D20: an herb tile loses soil nitrogen slower than a tree tile with the same daily spend.
+#[test]
+fn d20_herb_litter_slower() {
+    let run = |taxon: &str| {
+        let mut w = World::new(2003, climate_sand_column());
+        w.set_climate(20.0, 1000.0);
+        w.set_et_scale(0.0);
+        let p = w.catalog().get(taxon).unwrap().clone();
+        assert_eq!(p.n_fix_rate, 0.0);
+        assert_eq!(p.fertility.as_deref(), Some("moderate"));
+        w.plant_seedling(0, 0, taxon).unwrap();
+        let n0 = w.soil_pool(0, 0, "nitrogen");
+        for _ in 0..10 {
+            w.tick();
+        }
+        assert_eq!(w.occupant_count(0, 0), 1, "{taxon} alone");
+        n0 - w.soil_pool(0, 0, "nitrogen")
+    };
+    // dactylis (herb) and pine (tree) are both moderate fertility: same daily spend 0.05.
+    let herb = run("dactylis_glomerata");
+    let tree = run("pinus_taeda");
+    assert!(herb < tree, "herb soil N loss {herb} < tree soil N loss {tree}");
+}
+
+/// D20: deposition of 0.005 alone cannot keep a high-fertility monoculture (spend 0.10) alive.
+#[test]
+fn d20_deposition_too_small() {
+    let mut w = World::new(2004, climate_sand_column());
+    w.set_climate(20.0, 1000.0);
+    w.set_et_scale(0.0);
+    let p = w.catalog().get("lolium_perenne").unwrap().clone();
+    assert_eq!(p.fertility.as_deref(), Some("high"));
+    for _ in 0..4 {
+        w.plant_params(0, 0, &p, 0.3).unwrap();
+    }
+    let mut died_at = None;
+    for d in 0..20000 {
+        // keep soil water near field capacity without ponding
+        let top = &w.column_at(0, 0).layers[0];
+        if top.theta < Texture::Sand.theta_fc() {
+            w.add_rain_at(0, 0, 0.01);
+        }
+        w.tick();
+        if w.occupant_count(0, 0) == 0 {
+            died_at = Some(d);
+            break;
+        }
+    }
+    assert!(died_at.is_some(), "monoculture dies: deposition cannot sustain it");
 }

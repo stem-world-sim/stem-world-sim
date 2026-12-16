@@ -275,3 +275,18 @@ Gaps (exact):
   4. Air N2 pool: no initial amount or capacity named.
   5. "A plant nitrogen need lists the substrates it can draw from" — no per-taxon substrate list is given beyond the default (soil only).
 tests added: none (d20_* names not implemented; any implementation would require invented constants). No test deleted, renamed or amended. Cargo.lock untracked. docs/ untouched. Not merged.
+
+## S20 — nitrogen substrates (2026-12-16 PT) — SHIPPED
+Resolved: spec commits d29ef1d (pins S20 numbers) and adac983 (n_fix_rate column + trifolium_pratense row) close all five gaps logged above: litter herb 0.80 / shrub 0.50 / tree 0.30; deposition 0.005 per tile per day to the soil nitrogen pool (no liquid pool); clover n_fix_rate 0.15, others 0; air N2 world pool starts 10000; nitrogen need substrates soil only for every plant.
+invariants:
+  1. Litter: each step a catalog plant returns litter_fraction(form)·(nitrogen use·dt) to its tile soil pool (spend = use·dt, also when uptake refills the store).
+  2. Deposition: +0.005·dt to every visited tile's soil nitrogen pool each step (live, catch_up, chunk catch_up), plants or not.
+  3. Fixation flux: after the store pass, a living catalog plant moves n_fix_rate·height_frac·dt from the world air N2 pool (id "n2", start 10000, capped by what is there) into its tile soil pool; zero if its water or energy store is empty. Fixation is not a draw path for the plant's own store; nitrogen uptake stays soil only.
+  4. Death still returns the nitrogen remainder to the soil pool.
+assumptions (interpretations, no new constants): the air N2 pool id is "n2". Plants with no catalog row (bare stubs) have no form and return no litter. Fixation is skipped for a plant that died earlier in the same step. Litter uses the plant's full nitrogen use even on a step where it dies.
+tests added: d20_soil_only_starves, d20_clover_holds_pool, d20_herb_litter_slower, d20_deposition_too_small.
+amended (minimal, each marked "S20 amend"):
+  - d11_catalog_loads_demo_ten: catalog/demo count 11 -> 12 (spec adds trifolium_pratense, demo=1).
+  - d19_nitrogen_returns: expected soil N after death = n1 + held + one day of deposition (0.005).
+  - d191_waterlog_blocks_uptake: waterlogged pine "pool unchanged" -> "pool does not fall" (deposition, litter and seedlings' returns raise it; blocked uptake still cannot lower it).
+No test deleted or renamed. Result 195 acceptance + 4 unit + 9 critic green. Critic unchanged; release page not rebuilt. Cargo.lock untracked. docs/ untouched.
