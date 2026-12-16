@@ -17,6 +17,8 @@ Your machine is the build. `cargo test` here is the test that matters.
 
 `ci.yml` stays a native `cargo test` on PRs. Do not add a wasm or web job. Do not ask for workflow scope. A page, when wanted, is `trunk build` on this computer. Do not commit `dist/`.
 
+After every merged sprint that changes `crates/sim-core` or `docs/data/kernel_catalog.csv`, rebuild the critic page and replace `critic.html.gz` on the `critic` release, even if no critic UI source changed. The page embeds both the catalog and the sim logic. The critic cannot review a sprint whose binary is not on the release.
+
 ## On `run sprint` or `continue`
 
 1. Pull `https://github.com/stem-world-sim/stem-world-sim`.
@@ -26,6 +28,7 @@ Your machine is the build. `cargo test` here is the test that matters.
 5. `cargo test --workspace` until green, or write `NO SHIP` in `oracle/RUNLOG.md` and stop.
 6. Open a PR from `feat/*`. Do not push `main`.
 7. Merge only if CI is green and every changed path is on the allowlist.
+8. If the merge changed `crates/sim-core` or `docs/data/kernel_catalog.csv`, rebuild and replace the critic release asset.
 
 If you cannot name the invariant you are encoding, output only `NO SHIP`.
 
