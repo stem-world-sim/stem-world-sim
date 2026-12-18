@@ -316,3 +316,29 @@ impl Critic {
         self.set_rain_per_tick_m(r);
     }
 }
+
+/// S21: plain words for the single-letter condition flags (L, T).
+pub fn plain_flag(flag: &str) -> &str {
+    match flag {
+        "L" => "light",
+        "T" => "temperature",
+        other => other,
+    }
+}
+
+/// S21: condition flags in plain words (e.g. `LIGHT`).
+pub fn plain_condition_line(o: &TileOccupantView) -> String {
+    o.conditions
+        .flags()
+        .iter()
+        .map(|(f, open)| format!("{} {}", plain_flag(f), if *open { "ok" } else { "no" }))
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+impl Critic {
+    /// S21: tile dissolved pools by id (read from the kernel column; display only).
+    pub fn dissolved_pools(&self) -> Vec<(String, f64)> {
+        self.world.column_at(0, 0).dissolved.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+}
