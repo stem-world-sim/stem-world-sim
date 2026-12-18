@@ -1,6 +1,6 @@
 //! S17/S17.2 critic window (egui). Narrow widths stack and wrap. Formats text only; every number comes from `Critic::query_tile`.
 
-use critic::{condition_line, fmt_sim_time, reason, store_line, Critic, HeightChoice, LayerKind, TickUnit, RAIN_STEP_M};
+use critic::{plain_condition_line, plain_flag, fmt_sim_time, reason, store_line, Critic, HeightChoice, LayerKind, TickUnit, RAIN_STEP_M};
 use sim_core::{CONDITION_FLAGS, NUTRIENT_IDS};
 use eframe::egui;
 
@@ -16,29 +16,34 @@ struct App {
     text_scale: f32,
     /// S19 continuous rain, mm per day (UI copy of the kernel setting).
     rain_mm: f64,
+    /// S21 play timer: time (s, egui clock) of the last play advance.
+    last_play_advance: Option<f64>,
 }
 
 impl Default for App {
     fn default() -> Self {
-        Self { critic: Critic::new(), k: 7, playing: false, height: HeightChoice::Mature, metres: 5.0, status: String::new(), show_key: false, text_scale: 1.0, rain_mm: 0.0 }
+        Self { critic: Critic::new(), k: 7, playing: false, height: HeightChoice::Mature, metres: 5.0, status: String::new(), show_key: false, text_scale: 1.0, rain_mm: 0.0, last_play_advance: None }
     }
 }
 
 /// Width (points) below which the page uses the stacked phone layout.
 const NARROW_W: f32 = 600.0;
 
+/// S21 play: one advance of K ticks per this much real time.
+const PLAY_INTERVAL_S: f64 = 0.5;
+
 const KEY: &[(&str, &str)] = &[
     ("living/cap", "living plants on the tile / most the tile can hold"),
-    ("pond", "standing water on the surface (m)"),
-    ("θ", "soil water content of a layer (m³/m³)"),
-    ("θ_fc", "field capacity: θ the layer holds after draining"),
-    ("height_m", "crown height in metres"),
-    ("h_frac", "height as a fraction of mature height (≥0.5 sets seed)"),
+    ("pond depth", "standing water on the surface (m)"),
+    ("water", "soil water content of a layer (cubic metres of water per cubic metre of soil)"),
+    ("field cap", "field capacity: the water a layer holds after draining"),
+    ("height", "crown height in metres"),
+    ("height frac", "height as a fraction of mature height (0.5 or more sets seed)"),
     ("layer", "woody = tree/shrub canopy layer, herb = 5 cm herb band; id from tallest"),
-    ("A", "crowd load of the layer: sum of α·h_frac²; above 1 is overcrowded"),
-    ("over", "ticks in a row the layer has had A > 1"),
+    ("crowd", "crowd load of the layer: sum of shade × height frac squared; above 1 is overcrowded"),
+    ("overcrowded", "ticks in a row the layer has had crowd above 1"),
     ("light", "light reaching the plant (1 = full sun)"),
-    ("roots", "current root depth (catalog root depth × h_frac) and deepest soil layer reached"),
+    ("roots", "current root depth (catalog root depth × height frac) and deepest soil layer reached"),
     ("tick =", "length of one tick; every rate (growth, ET, infiltration, uptake) scales with it"),
     ("rain/tick", "rain added automatically on every tick (mm)"),
 ];
@@ -102,6 +107,7 @@ impl App {
             let label = if self.playing { "Pause" } else { "Play" };
             if ui.button(label).clicked() {
                 self.playing = !self.playing;
+                self.last_play_advance = None;
             }
             if ui.button(format!("Rain {:.0} mm", RAIN_STEP_M * 1000.0)).clicked() {
                 self.critic.rain(RAIN_STEP_M);
@@ -120,15 +126,28 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.playing {
-            // Play: advance K ticks, then wait before the next burst.
-            self.critic.tick_n(self.k);
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            // S21 play timer: advance K ticks only once 500 ms of real time have passed since
+            // the last advance. Input-driven repaints never advance ticks.
+            let now = ctx.input(|i| i.time);
+            let due = match self.last_play_advance {
+                Some(t) => now - t >= PLAY_INTERVAL_S,
+                None => true,
+            };
+            if due {
+                self.critic.tick_n(self.k);
+                self.last_play_advance = Some(now);
+            }
+            let since = self.last_play_advance.map_or(0.0, |t| now - t);
+            let wait = (PLAY_INTERVAL_S - since).max(0.0);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         if (ctx.zoom_factor() - self.text_scale).abs() > 1e-3 {
             ctx.set_zoom_factor(self.text_scale);
         }
         let narrow = ctx.screen_rect().width() < NARROW_W;
         ctx.style_mut(|s| {
+            // S21: all state text is selectable and copyable.
+            s.interaction.selectable_labels = true;
             s.spacing.interact_size.y = if narrow { 36.0 } else { 20.0 };
             s.spacing.button_padding = if narrow { egui::vec2(10.0, 8.0) } else { egui::vec2(4.0, 1.0) };
         });
@@ -150,29 +169,49 @@ impl eframe::App for App {
                         ui.label(format!("ids: {}", NUTRIENT_IDS.join(", ")));
                         ui.label("water: soil water reached by roots; energy: fixed carbon (sugar, starch); nitrogen: soil pool");
                         ui.strong("Conditions (computed each step; ok = open, no = closed)");
-                        ui.label(format!("flags: {}", CONDITION_FLAGS.join(", ")));
-                        ui.label("L: light at or above L_min (fixation); CO2: air, or dissolved carbon when submerged for plants that take it (fixation); root O2: root zone not waterlogged (soil uptake); T: temperature in envelope (fixation)");
+                        ui.label(format!(
+                            "flags: {}",
+                            CONDITION_FLAGS.iter().map(|f| plain_flag(f)).collect::<Vec<_>>().join(", ")
+                        ));
+                        ui.label("light: light at or above the minimum light (fixation); CO2: air, or dissolved carbon when submerged for plants that take it (fixation); root O2: root zone not waterlogged (soil uptake); temperature: temperature in envelope (fixation)");
                     });
                 }
                 let q = self.critic.query_tile();
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("elapsed {}", fmt_sim_time(q.sim_time_s)));
-                    ui.label(format!("step = {}", self.critic.tick_unit().label()));
-                    ui.label(format!("rain {:.1} mm/day", q.rain_per_day_m * 1000.0));
-                    for (id, v) in &q.soil_pools {
-                        ui.label(format!("soil {id} {v:.2}"));
-                    }
-                    ui.label(format!("living {}/{}", q.living, q.cap));
-                    ui.label(format!("pond {:.4} m", q.pond_m));
+                ui.group(|ui| {
+                    ui.strong("Tile");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("elapsed {}", fmt_sim_time(q.sim_time_s)));
+                        ui.label(format!("step = {}", self.critic.tick_unit().label()));
+                        ui.label(format!("rain {:.1} mm/day", q.rain_per_day_m * 1000.0));
+                        ui.label(format!("living {}/{}", q.living, q.cap));
+                        ui.label(format!("pond depth {:.4} m", q.pond_m));
+                    });
                     for (i, (th, fc)) in q.layers.iter().enumerate() {
-                        ui.label(format!("layer{i} θ {th:.3} / θ_fc {fc:.3}"));
+                        ui.label(format!("layer {i}: water {th:.3} / field cap {fc:.3}"));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("soil pools:");
+                        for (id, v) in &q.soil_pools {
+                            ui.label(format!("{id} {v:.2}"));
+                        }
+                    });
+                    let dissolved = self.critic.dissolved_pools();
+                    if !dissolved.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("dissolved pools:");
+                            for (id, v) in &dissolved {
+                                ui.label(format!("{id} {v:.2}"));
+                            }
+                        });
                     }
                 });
-                ui.label("Events:");
-                for e in self.critic.events().iter().rev() {
-                    ui.small(e);
-                }
+                ui.group(|ui| {
+                    ui.strong("Events (newest first):");
+                    for e in self.critic.events().iter().rev() {
+                        ui.label(e);
+                    }
+                });
                 ui.separator();
                 let mut rows = q.occupants.clone();
                 rows.sort_by(|a, b| b.height_m.partial_cmp(&a.height_m).unwrap_or(std::cmp::Ordering::Equal));
@@ -185,14 +224,14 @@ impl eframe::App for App {
                     ui.group(|ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.strong(format!("#{} {name}", o.slot));
-                            ui.label(format!("- {}", reason(&o)));
+                            ui.label(format!("- reason: {}", reason(&o)));
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("height_m {:.2}", o.height_m));
-                            ui.label(format!("h_frac {:.3}", o.height_frac));
+                            ui.label(format!("height {:.2} m", o.height_m));
+                            ui.label(format!("height frac {:.3}", o.height_frac));
                             ui.label(format!("layer {kind} {}", o.layer_id));
-                            ui.label(format!("A {:.3}", o.a));
-                            ui.label(format!("over {}", o.over));
+                            ui.label(format!("crowd {:.3}", o.a));
+                            ui.label(format!("overcrowded {}", o.over));
                             ui.label(format!("light {}", o.light.map(|l| format!("{l:.3}")).unwrap_or_else(|| "-".into())));
                             ui.label(format!("alive {}", o.alive));
                             ui.label(match (o.root_depth_m, o.max_layer) {
@@ -203,7 +242,7 @@ impl eframe::App for App {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("stores: {}", store_line(&o)));
-                            ui.label(format!("conditions: {}", condition_line(&o)));
+                            ui.label(format!("conditions: {}", plain_condition_line(&o)));
                         });
                     });
                 }

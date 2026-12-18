@@ -290,3 +290,12 @@ amended (minimal, each marked "S20 amend"):
   - d19_nitrogen_returns: expected soil N after death = n1 + held + one day of deposition (0.005).
   - d191_waterlog_blocks_uptake: waterlogged pine "pool unchanged" -> "pool does not fall" (deposition, litter and seedlings' returns raise it; blocked uptake still cannot lower it).
 No test deleted or renamed. Result 195 acceptance + 4 unit + 9 critic green. Critic unchanged; release page not rebuilt. Cargo.lock untracked. docs/ untouched.
+
+## S21 — critic page (2026-12-18 PT)
+Base: main 1cb73b9 (spec: point CURRENT at S21). Baseline: 195 acceptance + 4 unit + 9 critic green.
+UI only (crates/critic); no sim-core change.
+  1. Play timer: while playing, advance K ticks only when >= 500 ms of real time (egui clock ctx.input time) have passed since the last advance; pointer/scroll input repaints do not advance ticks; repaint scheduled for the remaining interval. Play/Pause resets the timer; the first advance happens when Play is pressed.
+  2. Plain words: theta -> water, theta_fc -> field cap, h_frac -> height frac, A -> crowd, over -> overcrowded; height_m -> height; other symbols: condition flags L -> light, T -> temperature, alpha -> shade, m3/m3 -> cubic metres, >= -> or more, in all displayed text and the Key.
+  3. Grouped stats: Tile group (elapsed, step, rain, living/cap, pond depth, each layer "layer N: water X / field cap Y", soil pools, dissolved pools read from the kernel column via Critic::dissolved_pools); each plant in its own group (name, reason, height, height frac, layer, crowd, overcrowded, light, alive, roots, stores, conditions); Events group, newest first. Labels selectable (egui selectable_labels on).
+assumptions: layer numbers keep the kernel's 0-based ids; "alive" and "roots" lines kept on plant cards. No RNG.
+tests: no new tests required; none added, deleted, renamed or amended. Result 195 acceptance + 4 unit + 9 critic green. Checked in headless Chrome from file://: plain-word tile and plant groups render; play with mouse-move/scroll spam advanced ~35-42 days per ~3 s at K=7 (about one 7-tick advance per 500 ms). Cargo.lock untracked. docs/ untouched.
